@@ -14,6 +14,7 @@
 
 import os
 import sys
+import datetime
 import queue
 import threading
 import traceback
@@ -65,14 +66,126 @@ def 경로정리(raw):
     return (raw.split()[0] if raw else raw).strip().strip('"')   # 여러 파일 중 첫 번째
 
 
+class 달력창(tk.Toplevel):
+    """
+    달력에서 날짜를 고르는 작은 창.
+      - 모드 "기간": 시작일을 누르면 끝나는 날이 자동으로 6일 뒤(금→목)로 잡히고,
+                    날짜를 한 번 더 누르면 끝나는 날을 바꿀 수 있습니다.
+      - 모드 "하루": 날짜 하나를 고릅니다. (발송일)
+    [확인]을 누르면 확인콜백(시작, 끝) 을 부릅니다. (하루 모드는 끝=None)
+    """
+    def __init__(self, 부모, 제목, 모드, 시작, 끝=None, 확인콜백=None):
+        super().__init__(부모)
+        self.title(제목)
+        self.configure(bg="white", padx=12, pady=10)
+        self.resizable(False, False)
+        self.모드, self.콜백 = 모드, 확인콜백
+        self.시작, self.끝 = 시작, (끝 if 모드 == "기간" else None)
+        self.다음클릭은끝 = False
+        self.보는달 = 시작.replace(day=1)
+
+        위 = tk.Frame(self, bg="white")
+        위.pack(fill="x")
+        tk.Button(위, text="◀", width=3, relief="flat", bg=연회색,
+                  command=lambda: self._달이동(-1)).pack(side="left")
+        self.달제목 = tk.Label(위, font=글꼴_굵게, bg="white")
+        self.달제목.pack(side="left", expand=True)
+        tk.Button(위, text="▶", width=3, relief="flat", bg=연회색,
+                  command=lambda: self._달이동(1)).pack(side="right")
+
+        self.칸 = tk.Frame(self, bg="white")
+        self.칸.pack(pady=(8, 4))
+        for i, (요일, 색) in enumerate(zip("일월화수목금토",
+                                       ["#d33", "#333", "#333", "#333", "#333", 강조, "#2a6fd6"])):
+            tk.Label(self.칸, text=요일, width=4, bg="white", fg=색,
+                     font=("맑은 고딕", 9, "bold")).grid(row=0, column=i)
+        self.날버튼 = []
+        for r in range(6):
+            for c in range(7):
+                b = tk.Button(self.칸, width=3, relief="flat", font=("맑은 고딕", 9))
+                b.grid(row=r + 1, column=c, padx=1, pady=1)
+                self.날버튼.append(b)
+
+        안내 = ("시작일을 누르세요. 끝나는 날은 자동으로 6일 뒤(목요일)로 잡히고,\n"
+              "날짜를 한 번 더 누르면 끝나는 날을 바꿀 수 있습니다.") if 모드 == "기간" else "발송일을 누르세요."
+        tk.Label(self, text=안내, bg="white", fg="#666", font=("맑은 고딕", 9),
+                 justify="left").pack(anchor="w")
+        self.선택표시 = tk.Label(self, bg="white", fg=강조, font=글꼴_굵게)
+        self.선택표시.pack(anchor="w", pady=(4, 6))
+        아래 = tk.Frame(self, bg="white")
+        아래.pack(fill="x")
+        tk.Button(아래, text="취소", width=8, bg=연회색, command=self.destroy).pack(side="right")
+        tk.Button(아래, text="확인", width=8, bg=강조, fg="white",
+                  command=self._확인).pack(side="right", padx=(0, 6))
+
+        self._그리기()
+        self.transient(부모)
+        try:
+            self.geometry("+{}+{}".format(부모.winfo_rootx() + 80, 부모.winfo_rooty() + 120))
+            self.wait_visibility()
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _달이동(self, n):
+        y, m = self.보는달.year, self.보는달.month + n
+        if m == 0:
+            y, m = y - 1, 12
+        elif m == 13:
+            y, m = y + 1, 1
+        self.보는달 = datetime.date(y, m, 1)
+        self._그리기()
+
+    def _그리기(self):
+        self.달제목.config(text="{}년 {}월".format(self.보는달.year, self.보는달.month))
+        첫칸 = self.보는달 - datetime.timedelta(days=(self.보는달.weekday() + 1) % 7)  # 일요일 시작
+        for i, b in enumerate(self.날버튼):
+            d = 첫칸 + datetime.timedelta(days=i)
+            이달 = d.month == self.보는달.month
+            글색 = "#bbb" if not 이달 else ("#d33" if d.weekday() == 6 else
+                                          "#2a6fd6" if d.weekday() == 5 else "#222")
+            배경색, 굵게 = "white", False
+            if self.모드 == "기간" and self.시작 and self.끝 and self.시작 <= d <= self.끝:
+                배경색 = "#dbe8f7"
+            if d == self.시작 or (self.끝 and d == self.끝):
+                배경색, 글색, 굵게 = 강조, "white", True
+            b.config(text=str(d.day), bg=배경색, fg=글색, activebackground="#b9d3f0",
+                     font=("맑은 고딕", 9, "bold" if 굵게 else "normal"),
+                     command=lambda d=d: self._누름(d))
+        if self.모드 == "기간":
+            self.선택표시.config(text="선택: {} ~ {}".format(
+                core.날짜요일글(self.시작), core.날짜요일글(self.끝) if self.끝 else "?"))
+        else:
+            self.선택표시.config(text="선택: " + core.날짜요일글(self.시작))
+
+    def _누름(self, d):
+        if self.모드 == "하루":
+            self.시작 = d
+        elif not self.다음클릭은끝:
+            self.시작, self.끝 = d, d + datetime.timedelta(days=6)
+            self.다음클릭은끝 = True
+        else:
+            self.시작, self.끝 = min(self.시작, d), max(self.시작, d)
+            self.다음클릭은끝 = False
+        self._그리기()
+
+    def _확인(self):
+        if self.모드 == "기간" and not self.끝:
+            return
+        if self.콜백:
+            self.콜백(self.시작, self.끝)
+        self.destroy()
+
+
 class 앱:
     def __init__(self, root):
         self.root = root
         root.title("AK PLAZA 카드 사은혜택 자동 입력  (버전 {})".format(core.프로그램_버전))
         root.configure(bg=배경)
         try:
-            root.geometry("640x650")
-            root.minsize(560, 590)
+            높이 = min(740, root.winfo_screenheight() - 90)   # 노트북 화면에서도 잘리지 않게
+            root.geometry("820x{}".format(높이))
+            root.minsize(760, min(620, 높이))
         except Exception:
             pass
 
@@ -81,6 +194,10 @@ class 앱:
         self.발급포함 = tk.BooleanVar(value=True)
         self.정기포함 = tk.BooleanVar(value=True)
         self.에이클래스포함 = tk.BooleanVar(value=True)
+        self.기간바꾸기 = tk.BooleanVar(value=True)    # 양식의 기간·발송일도 바꿀지
+        self.주차설정 = []                             # [{"시작","끝","발송일"}] × 5
+        self.발송직접 = [False] * 5                    # 발송일을 사용자가 달력으로 직접 골랐는지
+        self.기준연월 = None                           # 주차 기본값을 계산한 (연도, 월)
         self.마지막결과폴더 = None
         self.작업큐 = queue.Queue()   # 워커 스레드 → 메인스레드 전달용
 
@@ -89,7 +206,10 @@ class 앱:
                    [("엑셀 파일", "*.xlsx")], "xlsx")
         self._파일칸("② 이번 달 캘린더 파일 (PPT 권장 / PDF 가능)", self.입력_경로,
                    [("PPT/PDF", "*.pptx *.pdf"), ("PPT", "*.pptx"), ("PDF", "*.pdf")], "input")
-        self._옵션()
+        가운데 = tk.Frame(self.root, bg=배경)
+        가운데.pack(fill="x", padx=14, pady=(12, 0))
+        self._옵션(가운데)
+        self._주차칸(가운데)
         self._실행버튼()
         self._로그()
 
@@ -109,32 +229,28 @@ class 앱:
 
     def _파일칸(self, 제목, 변수, 필터, 종류):
         box = tk.LabelFrame(self.root, text=" " + 제목 + " ", font=글꼴_굵게,
-                            bg=배경, fg="#222", padx=10, pady=8)
-        box.pack(fill="x", padx=14, pady=(12, 0))
-
-        drop = tk.Label(box,
-                        text=("여기로 파일을 끌어다 놓으세요" if DND_사용가능 else "아래 버튼으로 파일을 선택하세요"),
-                        bg="white", fg="#888", font=글꼴, relief="solid", bd=1,
-                        height=2, anchor="center")
-        drop.pack(fill="x", pady=(2, 6))
+                            bg=배경, fg="#222", padx=10, pady=6)
+        box.pack(fill="x", padx=14, pady=(10, 0))
+        row = tk.Frame(box, bg=배경)
+        row.pack(fill="x")
+        # 끌어다 놓는 칸 (파일을 넣으면 '✔ 파일이름' 으로 바뀝니다)
+        drop = tk.Label(row,
+                        text=("여기로 파일을 끌어다 놓으세요" if DND_사용가능 else "오른쪽 버튼으로 파일을 선택하세요"),
+                        bg="white", fg="#888", font=글꼴, relief="solid", bd=1, anchor="center")
+        drop.pack(side="left", fill="x", expand=True, ipady=5)
         if DND_사용가능:
             drop.drop_target_register(DND_FILES)
             drop.dnd_bind("<<Drop>>", lambda e, v=변수, k=종류, d=drop: self._드롭(e, v, k, d))
-
-        row = tk.Frame(box, bg=배경)
-        row.pack(fill="x")
-        ent = tk.Entry(row, textvariable=변수, font=글꼴)
-        ent.pack(side="left", fill="x", expand=True, ipady=3)
         tk.Button(row, text="파일 찾아보기", font=글꼴, bg=연회색,
                   command=lambda v=변수, ft=필터, k=종류, d=drop: self._찾아보기(v, ft, k, d)
                   ).pack(side="left", padx=(8, 0))
         # 표시용 드롭 라벨 저장
         setattr(self, "drop_" + 종류, drop)
 
-    def _옵션(self):
-        box = tk.LabelFrame(self.root, text=" ③ 포함할 항목 선택 ", font=글꼴_굵게,
+    def _옵션(self, 부모):
+        box = tk.LabelFrame(부모, text=" ③ 포함할 항목 선택 ", font=글꼴_굵게,
                             bg=배경, fg="#222", padx=10, pady=6)
-        box.pack(fill="x", padx=14, pady=(12, 0))
+        box.pack(side="left", fill="y", anchor="n")
         tk.Checkbutton(box, text="신한Plus 발급①/발급② 혜택 포함", variable=self.발급포함,
                        bg=배경, font=글꼴, anchor="w").pack(fill="x")
         tk.Checkbutton(box, text="신한Plus 정기 혜택 포함", variable=self.정기포함,
@@ -143,12 +259,101 @@ class 앱:
                        variable=self.에이클래스포함,
                        bg=배경, font=글꼴, anchor="w").pack(fill="x")
 
+    def _주차칸(self, 부모):
+        box = tk.LabelFrame(부모, text=" ④ 기간 · 발송일 (금~목 한 주, 발송일은 금요일) ",
+                            font=글꼴_굵게, bg=배경, fg="#222", padx=10, pady=4)
+        box.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        위 = tk.Frame(box, bg=배경)
+        위.pack(fill="x")
+        tk.Checkbutton(위, text="엑셀 양식의 기간·발송일도 바꾸기", variable=self.기간바꾸기,
+                       bg=배경, font=글꼴, command=self._주차표시갱신).pack(side="left")
+        self.기본값btn = tk.Button(위, text="기본값으로", font=("맑은 고딕", 9), bg=연회색,
+                                command=lambda: self._주차기본값(강제=True))
+        self.기본값btn.pack(side="right")
+        self.주차안내 = tk.Label(box, text="PPT/PDF를 넣으면 그 달 기준으로 자동 계산됩니다.",
+                              bg=배경, fg="#666", font=("맑은 고딕", 9))
+        self.주차안내.pack(anchor="w")
+        표 = tk.Frame(box, bg=배경)
+        표.pack(fill="x", pady=(2, 2))
+        tk.Label(표, text="기간 (누르면 달력)", bg=배경, fg="#666",
+                 font=("맑은 고딕", 9)).grid(row=0, column=1, sticky="w")
+        tk.Label(표, text="발송일 (누르면 달력)", bg=배경, fg="#666",
+                 font=("맑은 고딕", 9)).grid(row=0, column=2, sticky="w", padx=(6, 0))
+        self.기간btn, self.발송btn = [], []
+        for i in range(5):
+            tk.Label(표, text="{}주차".format(i + 1), bg=배경, font=글꼴).grid(row=i + 1, column=0, padx=(0, 6))
+            b1 = tk.Button(표, text="-", width=20, font=("맑은 고딕", 9), bg="white", relief="groove",
+                           command=lambda i=i: self._기간고르기(i))
+            b1.grid(row=i + 1, column=1, sticky="w", pady=1)
+            b2 = tk.Button(표, text="-", width=11, font=("맑은 고딕", 9), bg="white", relief="groove",
+                           command=lambda i=i: self._발송고르기(i))
+            b2.grid(row=i + 1, column=2, sticky="w", padx=(6, 0), pady=1)
+            self.기간btn.append(b1)
+            self.발송btn.append(b2)
+        self._주차표시갱신()
+
+    def _주차기본값(self, 강제=False):
+        """입력 파일(PPT/PDF)의 '26년 11월'로 그 달의 기본 주차·발송일을 계산합니다."""
+        입력 = self.입력_경로.get().strip()
+        연도 = 월 = None
+        if 입력 and os.path.exists(입력) and core.입력종류_판단(입력):
+            try:
+                연, 월 = core.문서월_읽기(입력, core.입력종류_판단(입력))
+                연도 = core.문서연도(연) if 월 else None
+            except Exception:
+                월 = None
+        출처 = "{} 기준".format(os.path.basename(입력)) if 월 else ""
+        if not 월:                                    # 달을 못 읽으면 다음 달 기준
+            오늘 = datetime.date.today()
+            연도, 월 = (오늘.year + (오늘.month == 12), 오늘.month % 12 + 1)
+            출처 = "파일에서 달을 못 읽어 다음 달 기준"
+        if not 강제 and self.기준연월 == (연도, 월) and self.주차설정:
+            return                                   # 같은 달이면 직접 고친 날짜를 유지
+        self.기준연월 = (연도, 월)
+        self.주차설정 = core.기본_주차설정(연도, 월)
+        self.발송직접 = [False] * len(self.주차설정)
+        self.주차안내.config(text="{}년 {}월 ({})".format(연도, 월, 출처))
+        self._주차표시갱신()
+
+    def _주차표시갱신(self):
+        켬 = self.기간바꾸기.get()
+        for i in range(len(self.기간btn)):
+            if i < len(self.주차설정):
+                주 = self.주차설정[i]
+                self.기간btn[i].config(text="{} ~ {}".format(core.날짜요일글(주["시작"]), core.날짜요일글(주["끝"])))
+                self.발송btn[i].config(text=core.날짜요일글(주["발송일"]))
+            상태 = "normal" if (켬 and self.주차설정) else "disabled"
+            self.기간btn[i].config(state=상태)
+            self.발송btn[i].config(state=상태)
+        self.기본값btn.config(state="normal" if 켬 else "disabled")
+
+    def _기간고르기(self, i):
+        주 = self.주차설정[i]
+
+        def 적용(시작, 끝):
+            주["시작"], 주["끝"] = 시작, 끝
+            if not self.발송직접[i]:                 # 발송일을 따로 안 골랐으면 기간 안의 금요일로
+                금 = [시작 + datetime.timedelta(days=k) for k in range((끝 - 시작).days + 1)
+                     if (시작 + datetime.timedelta(days=k)).weekday() == 4]
+                주["발송일"] = 금[0] if 금 else 시작
+            self._주차표시갱신()
+        달력창(self.root, "{}주차 기간 고르기".format(i + 1), "기간", 주["시작"], 주["끝"], 적용)
+
+    def _발송고르기(self, i):
+        주 = self.주차설정[i]
+
+        def 적용(날, _):
+            주["발송일"] = 날
+            self.발송직접[i] = True
+            self._주차표시갱신()
+        달력창(self.root, "{}주차 발송일 고르기".format(i + 1), "하루", 주["발송일"], None, 적용)
+
     def _실행버튼(self):
         f = tk.Frame(self.root, bg=배경)
         f.pack(fill="x", padx=14, pady=12)
         self.실행btn = tk.Button(f, text="▶  엑셀 만들기", font=("맑은 고딕", 12, "bold"),
                                 bg=강조, fg="white", activebackground="#094a8c",
-                                activeforeground="white", relief="flat", height=2,
+                                activeforeground="white", relief="flat", height=1, pady=8,
                                 command=self._실행클릭)
         self.실행btn.pack(side="left", fill="x", expand=True)
         self.열기btn = tk.Button(f, text="📂 결과 폴더 열기", font=글꼴, bg=연회색,
@@ -231,6 +436,8 @@ class 앱:
             return
         변수.set(경로)
         drop라벨.config(text="✔  " + os.path.basename(경로), fg="#0b7a3b")
+        if 종류 == "input":
+            self._주차기본값()                       # 새 PPT/PDF의 달 기준으로 기간·발송일 계산
 
     def _자동채우기(self):
         """프로그램 폴더에서 양식/입력 파일을 자동으로 찾아 미리 넣어 둡니다."""
@@ -246,6 +453,7 @@ class 앱:
         if inp:
             self.입력_경로.set(inp)
             self.drop_input.config(text="✔  " + os.path.basename(inp), fg="#0b7a3b")
+        self._주차기본값()
 
     def _실행클릭(self):
         양식 = self.양식_경로.get().strip()
@@ -264,7 +472,8 @@ class 앱:
                                  "\n\n먼저 '최초설치.bat' 을 한 번 실행해 주세요.")
             return
         # 양식(주차 기간)과 PPT/PDF의 달이 맞는지 점검 → 지난달 양식이면 행사가 빠질 수 있음
-        월경고 = core.사전점검(양식, 입력, 종류)
+        # (기간·발송일을 새로 바꾸는 경우엔 지난달 양식이어도 문제없으므로 점검 생략)
+        월경고 = "" if self.기간바꾸기.get() else core.사전점검(양식, 입력, 종류)
         if 월경고 and not messagebox.askyesno(
                 "양식 확인",
                 "⚠ " + 월경고 + "\n\n지금 선택된 양식: " + os.path.basename(양식) +
@@ -282,11 +491,12 @@ class 앱:
         발급 = self.발급포함.get()
         정기 = self.정기포함.get()
         에이클래스 = self.에이클래스포함.get()
+        주차설정 = [dict(x) for x in self.주차설정] if (self.기간바꾸기.get() and self.주차설정) else None
 
         def 작업():
             try:
                 결과 = core.혜택_처리(양식, 입력, 종류, 발급, 정기, 폴더, 로그=self._로그출력,
-                                   에이클래스포함=에이클래스)
+                                   에이클래스포함=에이클래스, 주차설정=주차설정)
                 self._로그출력("\n=== 완료! '결과 폴더 열기' 버튼으로 확인하세요. ===")
                 self.작업큐.put(("done", (결과, 폴더)))
             except Exception as e:
